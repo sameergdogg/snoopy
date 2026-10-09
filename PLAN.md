@@ -143,8 +143,14 @@ Decisions and why:
 
 ## 6. Risks and mitigations
 
-- **Xcode-launched apps need a scheme env var.** Unavoidable without a system extension. Mitigation:
-  one-click copy of the exact variable, plus an `xcodebuild`-free "Run with Snoopy" for the common case.
+- **Xcode-launched apps need a scheme env var.** Resolved in 0.4.0 without a system extension.
+  Xcode's LLDB reads `~/.lldbinit-Xcode`, and a breakpoint set there before any target exists is
+  copied into every target, so a breakpoint on `UIApplicationMain` whose (always false) condition
+  `dlopen`s the hook covers every Xcode run. A scheme env var was never reliable anyway: Xcode sets
+  its own `DYLD_INSERT_LIBRARIES` for Main Thread Checker. Apps already running without a debugger
+  (Bazel, Home Screen) are reached by Attach: `lldb -p`, the same `dlopen`, detach. A simulator-wide
+  `launchctl setenv DYLD_INSERT_LIBRARIES` was tried and rejected: Xcode's own value overrides it,
+  and it injects into every system daemon.
 - **Apple removes `SIMCTL_CHILD_` passthrough.** Very unlikely; Detox, Expo and Maestro depend on it.
   Engine B remains as the fallback.
 - **Non-URLSession stacks in the target app.** Engine A is blind to them. Snoopy detects zero traffic from

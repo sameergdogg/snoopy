@@ -195,6 +195,18 @@ final class AgentExportTests: XCTestCase {
         XCTAssertTrue(text.contains("\"hello\""), "a gzipped body would be unreadable verbatim")
     }
 
+    /// Every body went through the gzip probe, and a 3–5 byte one that wasn't gzip made it
+    /// build an inverted range and trap — after some body files were already on disk.
+    func testTinyBodiesDoNotCrash() throws {
+        let rows = ["{}\n", "true", "OK\r\n", "12345"].enumerated().map { i, s in
+            exchange("t\(i)", body: Data(s.utf8))
+        }
+        let result = try AgentExport.write(rows, into: tmp)
+        XCTAssertEqual(result.bodyFileCount, 4)
+        let text = try contents(result.directory, "bodies/0002-GET-api.example.com-v1-users-response.json")
+        XCTAssertEqual(text.trimmingCharacters(in: .whitespacesAndNewlines), "true")
+    }
+
     func testTwoExportsInTheSameSecondDoNotCollide() throws {
         let a = try AgentExport.write([exchange("a")], into: tmp)
         let b = try AgentExport.write([exchange("b")], into: tmp)

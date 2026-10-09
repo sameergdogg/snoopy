@@ -21,16 +21,26 @@ needs no proxy and no CA. See [PLAN.md](PLAN.md) for the full roadmap.
 Because the hook sees plaintext inside the app process, **certificate pinning and TLS are
 irrelevant** — no root certificate is installed.
 
-### Capturing Xcode-launched apps
+### Capturing apps Snoopy didn't launch
 
-When you run your app from Xcode, Xcode owns the launch, so add two environment variables
-to your scheme (Product → Scheme → Edit Scheme → Run → Arguments → Environment Variables).
-Use the **Copy Xcode env vars** button in Snoopy to get the exact values:
+**Run from Xcode.** Tick **Capture Xcode runs** in the sidebar (or Capture → Capture Xcode
+Runs). From the next Run, every app Xcode runs on a simulator is captured while Snoopy is
+open — no scheme changes, and it works with Main Thread Checker on. Snoopy adds a short block
+to `~/.lldbinit-Xcode`: a breakpoint on `UIApplicationMain` whose condition loads the hook and
+is always false, so the app never stops and the console stays quiet. With Snoopy closed the
+hook finds no socket and does nothing. Unticking removes the block and leaves the rest of the
+file as it was.
 
-```
-DYLD_INSERT_LIBRARIES = /path/to/Snoopy.app/Contents/Resources/libSnoopyHook.dylib
-SNOOPY_SOCKET         = /tmp/snoopy-<pid>.sock
-```
+**Already running.** Select the app and press **Attach to Running App** (⇧⌘A). A green dot
+marks apps that are running. Snoopy attaches LLDB, loads the hook, and detaches, which takes
+about a second; capture starts from that moment, so startup traffic needs a relaunch. This
+covers anything started without a debugger: `bazel run`, `simctl launch`, the Home Screen, or
+Xcode with *Debug executable* off. It needs a debug build (one that allows debugging), and it
+can't attach while Xcode's debugger is attached — that case is what Capture Xcode runs is for.
+
+The old route still works where you'd rather set it per scheme: Capture → **Copy Xcode Scheme
+Env Vars** gives `DYLD_INSERT_LIBRARIES` and `SNOOPY_SOCKET` values for Edit Scheme → Run →
+Environment Variables.
 
 ## What's captured
 

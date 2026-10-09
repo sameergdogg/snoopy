@@ -123,22 +123,24 @@ public enum AgentExport {
         if options.includeRequestBodies, let body = row.exchange.requestBody, !body.isEmpty {
             let ext = fileExtension(for: row.exchange.requestHeaders.first("Content-Type"), data: body)
             let url = bodiesDir.appendingPathComponent("\(row.slug)-request.\(ext)")
-            try writeBody(body, to: url, options: options)
+            try writeBody(body, headers: row.exchange.requestHeaders, to: url, options: options)
             written += 1
         }
         if let body = row.exchange.responseBody, !body.isEmpty {
             let ext = fileExtension(for: row.exchange.mimeType
                                     ?? row.exchange.responseHeaders.first("Content-Type"), data: body)
             let url = bodiesDir.appendingPathComponent("\(row.slug)-response.\(ext)")
-            try writeBody(body, to: url, options: options)
+            try writeBody(body, headers: row.exchange.responseHeaders, to: url, options: options)
             written += 1
         }
         return written
     }
 
-    private static func writeBody(_ raw: Data, to url: URL, options: Options) throws {
+    private static func writeBody(_ raw: Data, headers: Headers, to url: URL, options: Options) throws {
         // Decompress first: a gzipped body written verbatim is unreadable to whoever opens it.
-        let data = (try? Gzip.decompress(raw)) ?? raw
+        // Only when Content-Encoding says so, as the body viewer does: probing every body
+        // as zlib reads plain bytes as a compressed stream.
+        let data = BodyFormatter.decoded(raw, headers: headers)
         let kind = BodyFormatter.kind(mimeType: nil, headers: Headers(), data: data)
 
         if kind == .json, let pretty = BodyFormatter.prettyJSON(data) {

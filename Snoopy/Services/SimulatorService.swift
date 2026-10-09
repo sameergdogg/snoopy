@@ -1,4 +1,6 @@
 import Foundation
+import Darwin
+import SnoopyCore
 
 struct SimDevice: Identifiable, Hashable {
     let udid: String
@@ -141,5 +143,76 @@ enum SimulatorService {
 
     static func terminate(app: SimApp, on udid: String) async {
         _ = try? await run(["simctl", "terminate", udid, app.bundleId])
+    }
+
+    // MARK: Running apps and attach
+
+    /// Bundle id → pid for every user app running on `udid`, however it was started:
+    /// Xcode, Bazel, `simctl`, the Home Screen.
+    ///
+    /// Simulator apps are ordinary Mac processes whose executable sits in the device's
+    /// container directory, so this reads the process table directly instead of spawning
+    /// `simctl` — cheap enough to run on every device poll. Extensions are skipped: their
+    /// executable lives inside `PlugIns/`, one level below an `.app`.
+    static func runningApps(on udid: String) -> [String: Int32] {
+        let marker = "/Devices/\(udid)/data/Containers/Bundle/Application/"
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [:] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 32)
+        let filled = pids.withUnsafeMutableBufferPointer {
+            proc_listallpids($0.baseAddress, Int32($0.count * MemoryLayout<pid_t>.size))
+        }
+        guard filled > 0 else { return [:] }
+
+        var result: [String: Int32] = [:]
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        for pid in pids.prefix(Int(filled)) where pid > 0 {
+            guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { continue }
+            let path = String(cString: buffer)
+            guard path.contains(marker) else { continue }
+            let appDir = (path as NSString).deletingLastPathComponent
+            guard appDir.hasSuffix(".app"),
+                  let info = NSDictionary(contentsOfFile: appDir + "/Info.plist"),
+                  let bundleId = info["CFBundleIdentifier"] as? String else { continue }
+            result[bundleId] = pid
+        }
+        return result
+    }
+
+    /// Loads the hook into a running app through LLDB and starts capture there.
+    ///
+    /// `--no-lldbinit` keeps the user's init file — and Snoopy's own Xcode breakpoint in it —
+    /// out of a session that exists only to evaluate one expression and detach.
+    static func attach(pid: Int32, dylibPath: String, socketPath: String) async -> HookLoader.Outcome {
+        guard HookLoader.isExpressionSafe(dylibPath), HookLoader.isExpressionSafe(socketPath) else {
+            return .failed("Snoopy is in a folder whose path contains a quote or backslash. Move Snoopy.app and try again.")
+        }
+        let expression = HookLoader.expression(dylibPath: dylibPath, socketPath: socketPath)
+        let args = ["lldb", "--batch", "--no-lldbinit", "-p", String(pid),
+                    "-o", "expr -l objc -- \(expression)", "-o", "detach"]
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+                p.arguments = args
+                let out = Pipe(); p.standardOutput = out; p.standardError = out
+                do { try p.run() } catch {
+                    continuation.resume(returning: .failed(error.localizedDescription))
+                    return
+                }
+                // The first attach on a Mac can wait on the Developer Tools Access prompt,
+                // so the limit is generous; it exists for an attach that never returns.
+                let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                watchdog.cancel()
+                if p.terminationReason == .uncaughtSignal {
+                    continuation.resume(returning: .failed("LLDB did not finish attaching within 90 seconds."))
+                    return
+                }
+                continuation.resume(returning: HookLoader.outcome(fromLLDBOutput: String(decoding: data, as: UTF8.self)))
+            }
+        }
     }
 }

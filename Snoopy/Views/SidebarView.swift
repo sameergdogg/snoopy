@@ -5,6 +5,10 @@ struct SidebarView: View {
     @EnvironmentObject var controller: AppController
     @EnvironmentObject var store: CaptureStore
 
+    private var selectedAppIsRunning: Bool {
+        controller.selectedApp.map { controller.runningApps[$0.bundleId] != nil } ?? false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             List {
@@ -55,6 +59,10 @@ struct SidebarView: View {
                                 Text(app.bundleId).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
+                            if controller.runningApps[app.bundleId] != nil {
+                                Circle().fill(.green).frame(width: 6, height: 6)
+                                    .help("Running — Attach can capture it without a relaunch")
+                            }
                             if controller.selectedApp == app { Image(systemName: "checkmark").foregroundStyle(.tint) }
                         }
                         .contentShape(Rectangle())
@@ -83,11 +91,30 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(controller.selectedApp == nil || controller.isLaunching)
+                .disabled(controller.selectedApp == nil || controller.isLaunching || controller.isAttaching)
 
-                Button { controller.copyXcodeHint() } label: {
-                    Label("Copy Xcode env vars", systemImage: "doc.on.doc").font(.caption)
-                }.buttonStyle(.borderless)
+                Button { Task { await controller.attachSelected() } } label: {
+                    HStack {
+                        if controller.isAttaching {
+                            ProgressView().controlSize(.small).scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "link")
+                        }
+                        Text(controller.isAttaching ? "Attaching…" : "Attach to Running App")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(!selectedAppIsRunning || controller.isLaunching || controller.isAttaching)
+                .help(selectedAppIsRunning
+                      ? "Capture the app as it runs now, without relaunching it. Needs a debug build, and Xcode's debugger must not be attached."
+                      : "Start the app with bazel run, simctl or the Home Screen and it can be attached here. For Xcode runs, use Capture Xcode runs.")
+
+                Toggle(isOn: Binding(get: { controller.capturesXcodeRuns },
+                                     set: { controller.setCapturesXcodeRuns($0) })) {
+                    Text("Capture Xcode runs").font(.caption)
+                }
+                .toggleStyle(.checkbox)
+                .help("Every app you run from Xcode on a simulator is captured while Snoopy is open. Adds a few lines to ~/.lldbinit-Xcode; unticking removes them.")
 
                 if !store.isRecording {
                     Label("Capture is paused", systemImage: "pause.circle")

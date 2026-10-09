@@ -13,7 +13,10 @@ public enum Gzip {
             guard data.count > 18 else { return data }
             raw = data.subdata(in: (data.startIndex + 10)..<(data.endIndex - 8))
         } else {
-            // zlib: strip 2-byte header and 4-byte adler trailer -> raw deflate
+            // zlib: strip 2-byte header and 4-byte adler trailer -> raw deflate. Anything
+            // shorter than the wrapper is not zlib, and slicing it would trap on an
+            // inverted range.
+            guard data.count > 6 else { return data }
             raw = data.subdata(in: (data.startIndex + 2)..<(data.endIndex - 4))
         }
         return try inflateRaw(raw)

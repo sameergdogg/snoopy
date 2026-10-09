@@ -3,6 +3,10 @@
 #import "SNPCapture.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <sys/socket.h>
+#import <sys/stat.h>
+#import <sys/un.h>
+#import <unistd.h>
 
 // ---------------------------------------------------------------------------
 // Swizzle helpers
@@ -200,15 +204,17 @@ static void SNPInstallTaskChokepoints(void) {
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
-__attribute__((constructor))
-static void SNPHookInit(void) {
-    @autoreleasepool {
-        kSNPInstallLock = [NSObject new];
-        const char *sock = getenv("SNOOPY_SOCKET");
-        if (!sock || strlen(sock) == 0) return; // not launched by Snoopy: stay dormant.
+static BOOL g_installed = NO;
 
+/// Connects the transport and installs every swizzle, once per process. The hook reaches
+/// here either from its constructor (launched by Snoopy, so SNOOPY_SOCKET is set) or from
+/// `SnoopyHookStart` (loaded into a process that was already running).
+static BOOL SNPInstall(NSString *socketPath) {
+    static dispatch_once_t once;
+    __block BOOL didInstall = NO;
+    dispatch_once(&once, ^{
         [SNPTransport shared].helloMessage = SNPHelloMessage();
-        [[SNPTransport shared] startWithSocketPath:[NSString stringWithUTF8String:sock]];
+        [[SNPTransport shared] startWithSocketPath:socketPath];
 
         Class taskOwner = SNPTaskResumeOwner();
         SNPSwizzle(taskOwner, @selector(resume), (IMP)snp_resume, &g_origResume);
@@ -223,5 +229,53 @@ static void SNPHookInit(void) {
         SNPSwizzle(object_getClass(sessionCls), @selector(sessionWithConfiguration:delegate:delegateQueue:), (IMP)snp_sessionWithConfig, &g_origSessionWithConfig);
 
         [[SNPTransport shared] send:@{ @"type": @"log", @"message": @"SnoopyHook installed" }];
+        g_installed = YES;
+        didInstall = YES;
+    });
+    return didInstall;
+}
+
+/// True if a process is accepting connections at `path` right now. A socket file alone
+/// is not enough: a Snoopy that crashed leaves its socket behind, and installing against
+/// that would buffer the app's traffic for a reader that is never coming.
+static BOOL SNPSocketIsListening(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISSOCK(st.st_mode)) return NO;
+    struct sockaddr_un addr; memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) return NO;
+    strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    BOOL ok = connect(fd, (struct sockaddr *)&addr, (socklen_t)SUN_LEN(&addr)) == 0;
+    close(fd);
+    return ok;
+}
+
+/// Starts capture in a process the hook was loaded into after launch — by Snoopy's Attach,
+/// which loads it through LLDB, or by the breakpoint Snoopy adds to Xcode's LLDB. There is
+/// no environment to read at that point, so the socket arrives as an argument.
+///
+/// Returns 1 if capture started, 2 if it was already running, 0 if nothing is listening at
+/// `socketPath`. On 0 the process is left exactly as it was: the Xcode breakpoint fires on
+/// every run, Snoopy open or not, and an app run while Snoopy is closed must not pay for it.
+__attribute__((visibility("default")))
+int SnoopyHookStart(const char *socketPath) {
+    if (g_installed) return 2;
+    if (!socketPath || !*socketPath || !SNPSocketIsListening(socketPath)) return 0;
+    @autoreleasepool {
+        return SNPInstall([NSString stringWithUTF8String:socketPath]) ? 1 : 2;
+    }
+}
+
+__attribute__((constructor))
+static void SNPHookInit(void) {
+    @autoreleasepool {
+        kSNPInstallLock = [NSObject new];
+        const char *sock = getenv("SNOOPY_SOCKET");
+        if (!sock || strlen(sock) == 0) return; // not launched by Snoopy: stay dormant.
+        SNPInstall([NSString stringWithUTF8String:sock]);
     }
 }

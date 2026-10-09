@@ -165,4 +165,14 @@ final class SessionTests: XCTestCase {
         let payload = Data((0..<5_000).map { UInt8($0 % 251) })
         XCTAssertEqual(try Gzip.inflateRaw(try Gzip.deflateRaw(payload)), payload)
     }
+
+    /// URLSession hands over bodies already inflated while `Content-Encoding: gzip` stays on
+    /// the response, so a tiny plain body reaches `decompress`. Shorter than the zlib wrapper,
+    /// it used to trap slicing an inverted range.
+    func testDecompressLeavesBodiesShorterThanTheWrapperAlone() {
+        for s in ["{}\n", "true", "OK\r\n"] {
+            let data = Data(s.utf8)
+            XCTAssertEqual(BodyFormatter.decoded(data, headers: ["Content-Encoding": "gzip"]), data)
+        }
+    }
 }

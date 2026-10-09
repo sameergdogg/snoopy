@@ -48,6 +48,13 @@ struct SnoopyApp: App {
                 Button("Launch with Snoopy") { Task { await controller.launchSelected() } }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(controller.selectedApp == nil)
+                Button("Attach to Running App") { Task { await controller.attachSelected() } }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(controller.selectedApp.map { controller.runningApps[$0.bundleId] == nil } ?? true)
+                Toggle("Capture Xcode Runs", isOn: Binding(
+                    get: { controller.capturesXcodeRuns },
+                    set: { controller.setCapturesXcodeRuns($0) }))
+                Button("Copy Xcode Scheme Env Vars") { controller.copyXcodeHint() }
                 Divider()
                 Button("Clear Session") { controller.store.clear() }
                     .keyboardShortcut("k")
